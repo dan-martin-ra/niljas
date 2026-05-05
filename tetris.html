@@ -1,0 +1,510 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>ASCII Tetris</title>
+  <script src="https://unpkg.com/react@18/umd/react.production.min.js"></script>
+  <script src="https://unpkg.com/react-dom@18/umd/react-dom.production.min.js"></script>
+  <script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      background: #0a0a0a;
+      color: #ccc;
+      font-family: 'Courier New', Courier, monospace;
+      display: flex;
+      justify-content: center;
+      align-items: center;
+      min-height: 100vh;
+      user-select: none;
+    }
+    #root { display: flex; justify-content: center; align-items: center; }
+    .game-wrapper {
+      display: flex;
+      gap: 16px;
+      align-items: flex-start;
+    }
+    pre {
+      margin: 0;
+      line-height: 1.25;
+      font-size: 15px;
+      letter-spacing: 0;
+    }
+    .board-container { position: relative; }
+    .overlay {
+      position: absolute;
+      top: 0; left: 0; right: 0; bottom: 0;
+      display: flex;
+      flex-direction: column;
+      justify-content: center;
+      align-items: center;
+      background: rgba(0,0,0,0.72);
+    }
+    .overlay pre { color: #fff; text-align: center; }
+    .overlay .hint { color: #888; margin-top: 12px; font-size: 13px; }
+    .sidebar pre { color: #aaa; }
+    .flash { animation: flash 0.18s ease-out; }
+    @keyframes flash {
+      0%   { opacity: 1; }
+      50%  { opacity: 0.2; }
+      100% { opacity: 1; }
+    }
+  </style>
+</head>
+<body>
+<div id="root"></div>
+<script type="text/babel">
+const { useState, useReducer, useEffect, useRef, useCallback } = React;
+
+// ─── Constants ────────────────────────────────────────────────────────────────
+
+const COLS = 10;
+const ROWS = 20;
+const EMPTY = 0;
+
+// Each piece: array of 4 rotations, each rotation is an array of [row, col] offsets
+const PIECES = {
+  I: {
+    color: '#00cfcf',
+    rotations: [
+      [[1,0],[1,1],[1,2],[1,3]],
+      [[0,2],[1,2],[2,2],[3,2]],
+      [[2,0],[2,1],[2,2],[2,3]],
+      [[0,1],[1,1],[2,1],[3,1]],
+    ],
+  },
+  O: {
+    color: '#cfcf00',
+    rotations: [
+      [[0,1],[0,2],[1,1],[1,2]],
+      [[0,1],[0,2],[1,1],[1,2]],
+      [[0,1],[0,2],[1,1],[1,2]],
+      [[0,1],[0,2],[1,1],[1,2]],
+    ],
+  },
+  T: {
+    color: '#9f00cf',
+    rotations: [
+      [[0,1],[1,0],[1,1],[1,2]],
+      [[0,1],[1,1],[1,2],[2,1]],
+      [[1,0],[1,1],[1,2],[2,1]],
+      [[0,1],[1,0],[1,1],[2,1]],
+    ],
+  },
+  S: {
+    color: '#00cf00',
+    rotations: [
+      [[0,1],[0,2],[1,0],[1,1]],
+      [[0,1],[1,1],[1,2],[2,2]],
+      [[1,1],[1,2],[2,0],[2,1]],
+      [[0,0],[1,0],[1,1],[2,1]],
+    ],
+  },
+  Z: {
+    color: '#cf0000',
+    rotations: [
+      [[0,0],[0,1],[1,1],[1,2]],
+      [[0,2],[1,1],[1,2],[2,1]],
+      [[1,0],[1,1],[2,1],[2,2]],
+      [[0,1],[1,0],[1,1],[2,0]],
+    ],
+  },
+  J: {
+    color: '#0050cf',
+    rotations: [
+      [[0,0],[1,0],[1,1],[1,2]],
+      [[0,1],[0,2],[1,1],[2,1]],
+      [[1,0],[1,1],[1,2],[2,2]],
+      [[0,1],[1,1],[2,0],[2,1]],
+    ],
+  },
+  L: {
+    color: '#cf7000',
+    rotations: [
+      [[0,2],[1,0],[1,1],[1,2]],
+      [[0,1],[1,1],[2,1],[2,2]],
+      [[1,0],[1,1],[1,2],[2,0]],
+      [[0,0],[0,1],[1,1],[2,1]],
+    ],
+  },
+};
+
+const PIECE_TYPES = Object.keys(PIECES);
+const POINTS = [0, 100, 300, 500, 800];
+
+// ─── Helpers ──────────────────────────────────────────────────────────────────
+
+function createBoard() {
+  return Array.from({ length: ROWS }, () => Array(COLS).fill(EMPTY));
+}
+
+function randomPiece() {
+  const type = PIECE_TYPES[Math.floor(Math.random() * PIECE_TYPES.length)];
+  return { type, rotation: 0, x: 3, y: 0 };
+}
+
+function getCells(piece) {
+  return PIECES[piece.type].rotations[piece.rotation].map(
+    ([r, c]) => [piece.y + r, piece.x + c]
+  );
+}
+
+function isValid(board, piece) {
+  return getCells(piece).every(([r, c]) =>
+    r >= 0 && r < ROWS && c >= 0 && c < COLS && board[r][c] === EMPTY
+  );
+}
+
+function merge(board, piece) {
+  const next = board.map(row => [...row]);
+  getCells(piece).forEach(([r, c]) => { next[r][c] = piece.type; });
+  return next;
+}
+
+function clearLines(board) {
+  const kept = board.filter(row => row.some(cell => cell === EMPTY));
+  const cleared = ROWS - kept.length;
+  const empty = Array.from({ length: cleared }, () => Array(COLS).fill(EMPTY));
+  return { board: [...empty, ...kept], cleared };
+}
+
+function ghostY(board, piece) {
+  let g = { ...piece };
+  while (isValid(board, { ...g, y: g.y + 1 })) g = { ...g, y: g.y + 1 };
+  return g.y;
+}
+
+function dropInterval(level) {
+  return Math.max(80, 800 - (level - 1) * 70);
+}
+
+// ─── Reducer ─────────────────────────────────────────────────────────────────
+
+const initialState = {
+  board: createBoard(),
+  current: null,
+  next: randomPiece(),
+  score: 0,
+  lines: 0,
+  level: 1,
+  status: 'idle',   // idle | playing | paused | gameover
+  flashRows: [],
+};
+
+function spawn(state) {
+  const current = { ...state.next, x: 3, y: 0 };
+  const next = randomPiece();
+  if (!isValid(state.board, current)) {
+    return { ...state, current, next, status: 'gameover' };
+  }
+  return { ...state, current, next };
+}
+
+function reducer(state, action) {
+  const { board, current, level, score, lines, status } = state;
+
+  if (action.type === 'START') {
+    return spawn({ ...initialState, next: randomPiece() });
+  }
+
+  if (action.type === 'PAUSE') {
+    if (status === 'playing') return { ...state, status: 'paused' };
+    if (status === 'paused')  return { ...state, status: 'playing' };
+    return state;
+  }
+
+  if (status !== 'playing' || !current) return state;
+
+  if (action.type === 'MOVE') {
+    const moved = { ...current, x: current.x + action.dx, y: current.y + action.dy };
+    return isValid(board, moved) ? { ...state, current: moved } : state;
+  }
+
+  if (action.type === 'ROTATE') {
+    const rot = (current.rotation + action.dir + 4) % 4;
+    const rotated = { ...current, rotation: rot };
+    if (isValid(board, rotated)) return { ...state, current: rotated };
+    // simple wall kick: try shifting left/right by 1
+    for (const dx of [-1, 1, -2, 2]) {
+      const kicked = { ...rotated, x: rotated.x + dx };
+      if (isValid(board, kicked)) return { ...state, current: kicked };
+    }
+    return state;
+  }
+
+  if (action.type === 'HARD_DROP') {
+    const gy = ghostY(board, current);
+    const dropped = { ...current, y: gy };
+    const merged = merge(board, dropped);
+    const { board: cleared, cleared: n } = clearLines(merged);
+    const newLines = lines + n;
+    const newLevel = Math.floor(newLines / 10) + 1;
+    const newScore = score + POINTS[n] * level + (gy - current.y) * 2;
+    return spawn({ ...state, board: cleared, score: newScore, lines: newLines, level: newLevel });
+  }
+
+  if (action.type === 'TICK' || action.type === 'SOFT_DROP') {
+    const bonus = action.type === 'SOFT_DROP' ? 1 : 0;
+    const moved = { ...current, y: current.y + 1 };
+    if (isValid(board, moved)) {
+      return { ...state, current: moved, score: score + bonus };
+    }
+    // lock piece
+    const merged = merge(board, current);
+    const { board: cleared, cleared: n } = clearLines(merged);
+    const newLines = lines + n;
+    const newLevel = Math.floor(newLines / 10) + 1;
+    const newScore = score + POINTS[n] * level;
+    return spawn({ ...state, board: cleared, score: newScore, lines: newLines, level: newLevel });
+  }
+
+  return state;
+}
+
+// ─── ASCII board renderer ─────────────────────────────────────────────────────
+
+const BLOCK  = '[]';
+const EMPTY_CELL = '. ';
+const GHOST  = '::';
+
+function renderBoard(board, current, ghost) {
+  // Build a display grid: each cell is [char, color]
+  const display = board.map(row => row.map(cell => [
+    cell !== EMPTY ? BLOCK : EMPTY_CELL,
+    cell !== EMPTY ? PIECES[cell].color : '#2a2a2a',
+  ]));
+
+  // Paint ghost
+  if (ghost && current) {
+    const ghostPiece = { ...current, y: ghost };
+    getCells(ghostPiece).forEach(([r, c]) => {
+      if (r >= 0 && r < ROWS && display[r][c][0] === EMPTY_CELL) {
+        display[r][c] = [GHOST, '#555'];
+      }
+    });
+  }
+
+  // Paint current piece
+  if (current) {
+    getCells(current).forEach(([r, c]) => {
+      if (r >= 0 && r < ROWS && c >= 0 && c < COLS) {
+        display[r][c] = [BLOCK, PIECES[current.type].color];
+      }
+    });
+  }
+
+  return display;
+}
+
+function renderNext(next) {
+  const grid = Array.from({ length: 4 }, () => Array(4).fill(null));
+  if (next) {
+    PIECES[next.type].rotations[0].forEach(([r, c]) => { grid[r][c] = next.type; });
+  }
+  return grid;
+}
+
+// ─── Component ────────────────────────────────────────────────────────────────
+
+function TetrisGame() {
+  const [state, dispatch] = useReducer(reducer, initialState);
+  const { board, current, next, score, lines, level, status } = state;
+
+  const dasRef = useRef({});
+
+  // Game loop
+  useEffect(() => {
+    if (status !== 'playing') return;
+    const id = setInterval(() => dispatch({ type: 'TICK' }), dropInterval(level));
+    return () => clearInterval(id);
+  }, [status, level]);
+
+  // Keyboard
+  useEffect(() => {
+    const das = dasRef.current;
+
+    function fire(key) {
+      switch (key) {
+        case 'ArrowLeft':  dispatch({ type: 'MOVE', dx: -1, dy: 0 }); break;
+        case 'ArrowRight': dispatch({ type: 'MOVE', dx:  1, dy: 0 }); break;
+        case 'ArrowDown':  dispatch({ type: 'SOFT_DROP' }); break;
+        case 'ArrowUp':    dispatch({ type: 'ROTATE', dir: 1 }); break;
+        case 'z': case 'Z': dispatch({ type: 'ROTATE', dir: -1 }); break;
+      }
+    }
+
+    function onKeyDown(e) {
+      const key = e.key;
+
+      if (key === ' ') { e.preventDefault(); dispatch({ type: 'HARD_DROP' }); return; }
+      if (key === 'p' || key === 'P') { dispatch({ type: 'PAUSE' }); return; }
+      if (key === 'Enter') { dispatch({ type: 'START' }); return; }
+
+      const repeatable = ['ArrowLeft','ArrowRight','ArrowDown'];
+      if (!repeatable.includes(key)) {
+        if (key === 'ArrowUp' || key === 'z' || key === 'Z') fire(key);
+        return;
+      }
+
+      if (das[key]) return; // already held
+      e.preventDefault();
+      fire(key);
+      das[key] = setTimeout(() => {
+        das[key + '_interval'] = setInterval(() => fire(key), 50);
+      }, 160);
+    }
+
+    function onKeyUp(e) {
+      const key = e.key;
+      clearTimeout(das[key]);
+      clearInterval(das[key + '_interval']);
+      delete das[key];
+      delete das[key + '_interval'];
+    }
+
+    window.addEventListener('keydown', onKeyDown);
+    window.addEventListener('keyup', onKeyUp);
+    return () => {
+      window.removeEventListener('keydown', onKeyDown);
+      window.removeEventListener('keyup', onKeyUp);
+      Object.values(das).forEach(t => { clearTimeout(t); clearInterval(t); });
+    };
+  }, []);
+
+  // Compute display
+  const gy = current && status === 'playing' ? ghostY(board, current) : null;
+  const display = renderBoard(board, status === 'playing' ? current : null, gy);
+  const nextGrid = renderNext(next);
+
+  // ── Board rows
+  const boardLines = display.map((row, ri) => {
+    const spans = [];
+    let i = 0;
+    while (i < row.length) {
+      const [ch, col] = row[i];
+      let j = i + 1;
+      while (j < row.length && row[j][0] === ch && row[j][1] === col) j++;
+      spans.push(
+        <span key={i} style={{ color: col }}>
+          {row.slice(i, j).map(([c]) => c).join('')}
+        </span>
+      );
+      i = j;
+    }
+    return <div key={ri}>{spans}</div>;
+  });
+
+  const borderTop    = '+' + '--'.repeat(COLS) + '+';
+  const borderBottom = '+' + '--'.repeat(COLS) + '+';
+
+  // ── Next piece preview
+  const nextLines = nextGrid.map((row, ri) => (
+    <div key={ri}>
+      {row.map((cell, ci) => (
+        <span key={ci} style={{ color: cell ? PIECES[cell].color : '#2a2a2a' }}>
+          {cell ? BLOCK : EMPTY_CELL}
+        </span>
+      ))}
+    </div>
+  ));
+
+  // ── Overlay content
+  let overlay = null;
+  if (status === 'idle') {
+    overlay = (
+      <div className="overlay">
+        <pre style={{ color: '#00cfcf' }}>{`
+  ___  ____  ___  ____  ____  __  ____
+ / __)( ___)/ __)(_  _)(  _ \\(  )/ ___)
+( (__  )__)( (__  _)(_  )   / )(  \\__ \\
+ \\___)(____)\\___)(____)(____)(__)___)(____/
+        `.trim()}</pre>
+        <div className="hint">Press <strong style={{color:'#fff'}}>Enter</strong> to start</div>
+        <div className="hint" style={{marginTop:8}}>← → Move &nbsp; ↑ Rotate &nbsp; ↓ Soft drop &nbsp; Space Hard drop &nbsp; P Pause</div>
+      </div>
+    );
+  } else if (status === 'paused') {
+    overlay = (
+      <div className="overlay">
+        <pre style={{ color: '#cfcf00' }}>{`
+ ____  __   _  _  ____  ____ ____
+(  _ \\/__\\ ( \\/ )/ ___)(  __)( __ \\
+ ) __//    \\ )  ( \\___ \\ ) _)  ) _ (
+(__)  \\_/\\_/(_/\\_)(____/(____)(____)
+        `.trim()}</pre>
+        <div className="hint">Press <strong style={{color:'#fff'}}>P</strong> to resume</div>
+      </div>
+    );
+  } else if (status === 'gameover') {
+    overlay = (
+      <div className="overlay">
+        <pre style={{ color: '#cf0000' }}>{`
+  ___   __   _  _  ____     __  _  _  ____  ____
+ / __) /__\\ ( \\/ )( ___)   /  \\( \\/ )( ___)(  _ \\
+( (_ \\/ \\/\\ \\/ /  )__)   ( () ))  (   )__)  )   /
+ \\___/\\_/\\/\\_/  (____)    \\__/(_/\\_) (____)(_)\\__)
+        `.trim()}</pre>
+        <div style={{color:'#fff', marginTop:12}}>Score: <strong>{score}</strong></div>
+        <div className="hint">Press <strong style={{color:'#fff'}}>Enter</strong> to play again</div>
+      </div>
+    );
+  }
+
+  return (
+    <div className="game-wrapper">
+      {/* Main board */}
+      <div className="board-container">
+        <pre>
+          <div style={{color:'#444'}}>{borderTop}</div>
+          {boardLines.map((line, i) => (
+            <div key={i} style={{display:'flex'}}>
+              <span style={{color:'#444'}}>|</span>
+              {line}
+              <span style={{color:'#444'}}>|</span>
+            </div>
+          ))}
+          <div style={{color:'#444'}}>{borderBottom}</div>
+        </pre>
+        {overlay}
+      </div>
+
+      {/* Sidebar */}
+      <div className="sidebar">
+        <pre>{[
+          '+--------+',
+          '|  NEXT  |',
+          '+--------+',
+        ].join('\n')}</pre>
+        <pre style={{padding:'0 4px'}}>
+          {nextLines}
+        </pre>
+        <pre style={{marginTop:8}}>{[
+          '+--------+',
+          `| SC ${String(score).padStart(5, ' ')}|`,
+          `| LV ${String(level).padStart(5, ' ')}|`,
+          `| LN ${String(lines).padStart(5, ' ')}|`,
+          '+--------+',
+        ].join('\n')}</pre>
+        <pre style={{marginTop:8, color:'#555'}}>{[
+          '+--------+',
+          '|CONTROLS|',
+          '+--------+',
+          '| ←→ Move|',
+          '| ↑  Spin|',
+          '| ↓  Slow|',
+          '|SPC Drop|',
+          '| P Pause|',
+          '|ENT  New|',
+          '+--------+',
+        ].join('\n')}</pre>
+      </div>
+    </div>
+  );
+}
+
+const root = ReactDOM.createRoot(document.getElementById('root'));
+root.render(<TetrisGame />);
+</script>
+</body>
+</html>
